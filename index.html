@@ -1,0 +1,658 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta content="width=device-width, initial-scale=1.0" name="viewport" />
+    <title>OBX Dashboard</title>
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- React, ReactDOM, Babel -->
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.development.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    
+    <!-- SheetJS (xlsx) -->
+    <script src="https://unpkg.com/xlsx/dist/xlsx.full.min.js"></script>
+
+    <!-- Fonts: Playfair Display (Serif) & Inter (Sans) -->
+    <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400;0,600;0,700;1,400&family=Inter:wght@300;400;500;600&display=swap" rel="stylesheet" />
+    <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap" rel="stylesheet" />
+
+    <script id="tailwind-config">
+        tailwind.config = {
+            theme: {
+                extend: {
+                    fontFamily: {
+                        serif: ['"Playfair Display"', 'serif'],
+                        sans: ['Inter', 'sans-serif'],
+                    },
+                    colors: {
+                        dark: "#111111",
+                        cream: "#fdfbf7",
+                        accent: "#d4a373",
+                    }
+                }
+            }
+        }
+    </script>
+
+    <style type="text/tailwindcss">
+        @layer utilities {
+            .bg-ethereal {
+                background: linear-gradient(135deg, #fceadd 0%, #f8cdda 50%, #d8c2ea 100%);
+                position: relative;
+                z-index: 0;
+            }
+            .bg-ethereal::before {
+                content: "";
+                position: absolute;
+                inset: 0;
+                background: radial-gradient(circle at 15% 50%, rgba(255, 230, 200, 0.6), transparent 50%),
+                            radial-gradient(circle at 85% 30%, rgba(255, 255, 255, 0.5), transparent 50%),
+                            radial-gradient(circle at 50% 80%, rgba(200, 180, 255, 0.4), transparent 50%);
+                z-index: -2;
+            }
+            
+            .noise-overlay {
+                position: fixed;
+                top: 0; left: 0; width: 100vw; height: 100vh;
+                pointer-events: none;
+                z-index: -1;
+                opacity: 0.4;
+                background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noiseFilter'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noiseFilter)'/%3E%3C/svg%3E");
+            }
+
+            .pill-btn {
+                @apply px-5 py-1.5 rounded-full border border-dark text-sm font-medium transition-all duration-300 cursor-pointer flex items-center justify-center gap-2;
+            }
+            .pill-btn:hover {
+                @apply bg-dark text-white shadow-lg;
+            }
+            
+            .glass-panel-light {
+                @apply bg-white/40 backdrop-blur-md border border-white/50 shadow-sm rounded-2xl;
+            }
+
+            .table-cell-custom {
+                @apply px-4 py-3 border border-dark/10 whitespace-nowrap text-dark/80 text-sm;
+            }
+            .table-header-custom {
+                @apply px-4 py-3 border border-dark/20 text-center font-sans uppercase tracking-widest text-xs font-semibold text-dark bg-white/30;
+            }
+
+            ::-webkit-scrollbar { width: 4px; height: 4px; }
+            ::-webkit-scrollbar-track { background: transparent; }
+            ::-webkit-scrollbar-thumb { background: rgba(0, 0, 0, 0.1); border-radius: 4px; }
+            ::-webkit-scrollbar-thumb:hover { background: rgba(0, 0, 0, 0.2); }
+        }
+    </style>
+</head>
+<body class="bg-ethereal text-dark min-h-screen overflow-x-hidden selection:bg-dark selection:text-white">
+    <div class="noise-overlay"></div>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useMemo, useRef } = React;
+
+        const parseExcel = (file, expectedHeaderFragment) => {
+            return new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = (e) => {
+                    try {
+                        const data = new Uint8Array(e.target.result);
+                        const workbook = XLSX.read(data, { type: 'array' });
+                        const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
+                        
+                        const jsonData = XLSX.utils.sheet_to_json(firstSheet, { header: 1 });
+                        let headerRowIndex = 0;
+                        
+                        for (let i = 0; i < jsonData.length; i++) {
+                            const rowStr = (jsonData[i] || []).join(' ').toLowerCase();
+                            if (rowStr.includes(expectedHeaderFragment.toLowerCase())) {
+                                headerRowIndex = i;
+                                break;
+                            }
+                        }
+                        
+                        const finalData = XLSX.utils.sheet_to_json(firstSheet, { range: headerRowIndex, defval: '' });
+                        resolve(finalData);
+                    } catch (err) {
+                        reject(err);
+                    }
+                };
+                reader.onerror = (err) => reject(err);
+                reader.readAsArrayBuffer(file);
+            });
+        };
+
+        function App() {
+            // Data States
+            const [tpsData, setTpsData] = useState([]);
+            const [econData, setEconData] = useState([]);
+            const [dwellData, setDwellData] = useState([]);
+            const [cleanedTpsData, setCleanedTpsData] = useState(null);
+            
+            // UI States
+            const [loading, setLoading] = useState(false);
+            const [importVol, setImportVol] = useState(0);
+            const [isDrawerOpen, setIsDrawerOpen] = useState(false);
+
+            // Refs
+            const tpsRef = useRef(null);
+            const econRef = useRef(null);
+            const dwellRef = useRef(null);
+
+            useEffect(() => {
+                if ((tpsData.length > 0 || econData.length > 0) && !cleanedTpsData) {
+                    setIsDrawerOpen(true);
+                }
+            }, [tpsData, econData, cleanedTpsData]);
+
+            const handleFileUpload = async (event, type) => {
+                const file = event.target.files[0];
+                if (!file) return;
+                
+                setLoading(true);
+                // Artificial short delay to let loading screen render properly
+                setTimeout(async () => {
+                    try {
+                        let parsedData = [];
+                        if (type === 'TPS') {
+                            parsedData = await parseExcel(file, 'NO_PERSETUJUAN');
+                            setTpsData(parsedData);
+                            setCleanedTpsData(null);
+                        } else if (type === 'ECON') {
+                            parsedData = await parseExcel(file, 'No Container');
+                            setEconData(parsedData);
+                        } else if (type === 'DWELL') {
+                            parsedData = await parseExcel(file, 'CONT NO');
+                            setDwellData(parsedData);
+                        }
+                    } catch (error) {
+                        alert("Error parsing file " + type);
+                    }
+                    setLoading(false);
+                }, 100);
+            };
+
+            const duplicateAnalysis = useMemo(() => {
+                if (!tpsData.length) return { duplicates: [], uniqueData: [] };
+                const seen = new Set();
+                const duplicates = [];
+                const uniqueData = [];
+
+                tpsData.forEach(row => {
+                    const key = `${row.NO_PERSETUJUAN}-${row.CONT_NO}`;
+                    if (seen.has(key)) {
+                        duplicates.push(row);
+                    } else {
+                        seen.add(key);
+                        uniqueData.push(row);
+                    }
+                });
+                return { duplicates, uniqueData };
+            }, [tpsData]);
+
+            const handleCleanDuplicates = () => {
+                setTpsData(duplicateAnalysis.uniqueData);
+            };
+
+            const comparisonAnalysis = useMemo(() => {
+                const baseTps = cleanedTpsData || tpsData;
+                if (!baseTps.length || !econData.length) return null;
+
+                const filteredTps = baseTps.filter(r => r.PLP_ALASAN?.toString().trim() !== '2');
+
+                const tpsContainers = filteredTps.map(r => r.CONT_NO?.toString().trim()).filter(Boolean);
+                const econContainers = econData.map(r => r['No Container']?.toString().trim()).filter(Boolean);
+
+                const onlyInTps = tpsContainers.filter(c => !econContainers.includes(c));
+                const onlyInEcon = econContainers.filter(c => !tpsContainers.includes(c));
+                const isMatch = onlyInTps.length === 0 && onlyInEcon.length === 0;
+
+                return {
+                    diff: Math.abs(tpsContainers.length - econContainers.length),
+                    onlyInTps,
+                    onlyInEcon,
+                    isMatch
+                };
+            }, [tpsData, econData, cleanedTpsData]);
+
+            const handleMergeData = () => {
+                const newData = tpsData.map(tpsRow => {
+                    const contNo = tpsRow.CONT_NO?.toString().trim();
+                    const econMatch = econData.find(e => e['No Container']?.toString().trim() === contNo);
+                    
+                    let rawGudang = econMatch ? (econMatch['Gudang Tujuan'] || '') : '';
+                    let cleanGudang = rawGudang.replace(/^PT\.?\s*/i, '').trim();
+
+                    return {
+                        ...tpsRow,
+                        'Ukuran Container': econMatch ? econMatch['Ukuran Container'] : '',
+                        'Gudang Tujuan': cleanGudang
+                    };
+                });
+                setCleanedTpsData(newData);
+                setIsDrawerOpen(false);
+            };
+
+            const downloadCleanedData = () => {
+                if (!cleanedTpsData) return;
+                const ws = XLSX.utils.json_to_sheet(cleanedTpsData);
+                const wb = XLSX.utils.book_new();
+                XLSX.utils.book_append_sheet(wb, ws, "Cleaned_TPS");
+                XLSX.writeFile(wb, "CLEANED_TPS_DATA.xlsx");
+            };
+
+            const classAnalysis = useMemo(() => {
+                const baseData = cleanedTpsData || tpsData;
+                if (!baseData.length) return null;
+
+                const result = {
+                    REALIZATION: { box: 0, teus: 0, containers: [] },
+                    CANCELED: { box: 0, teus: 0, containers: [] },
+                    REJECT: { box: 0, teus: 0, containers: [] },
+                    APPROVED_CONTAINERS: [],
+                    breakdown: {} 
+                };
+
+                const calcTeus = (ukuran) => {
+                    if (!ukuran) return 0;
+                    const uk = parseInt(ukuran);
+                    return uk === 20 ? 1 : uk === 40 ? 2 : uk === 45 ? 2.25 : 0;
+                };
+
+                baseData.forEach(row => {
+                    const persetujuan = row.PLP_PERSETUJUAN?.toString().trim().toUpperCase();
+                    const alasan = row.PLP_ALASAN?.toString().trim();
+                    const release = row.CUSTOMS_RELEASE?.toString().trim().toUpperCase();
+                    const isReleaseBlank = !release || release === '';
+                    const contNo = row.CONT_NO?.toString().trim();
+
+                    let rawGudang = row['Gudang Tujuan'];
+                    let ukuranContainer = row['Ukuran Container'];
+
+                    if (!rawGudang || !ukuranContainer) {
+                        const econMatch = econData.find(e => e['No Container']?.toString().trim() === contNo);
+                        if (econMatch) {
+                            rawGudang = rawGudang || econMatch['Gudang Tujuan'] || '';
+                            ukuranContainer = ukuranContainer || econMatch['Ukuran Container'] || '';
+                        }
+                    }
+
+                    let gudang = (rawGudang || '').replace(/^PT\.?\s*/i, '').trim() || 'UNKNOWN';
+                    
+                    if (!result.breakdown[gudang]) {
+                        result.breakdown[gudang] = {
+                            REALIZATION: { box: 0, teus: 0, containers: [] },
+                            CANCELED: { box: 0, teus: 0, containers: [] },
+                            REJECT: { box: 0, teus: 0, containers: [] },
+                            APPROVED_CONTAINERS: []
+                        };
+                    }
+
+                    const teus = calcTeus(ukuranContainer);
+
+                    const updateStats = (category) => {
+                        result[category].box++;
+                        result[category].teus += teus;
+                        result[category].containers.push(contNo);
+                        
+                        result.breakdown[gudang][category].box++;
+                        result.breakdown[gudang][category].teus += teus;
+                        result.breakdown[gudang][category].containers.push(contNo);
+                        
+                        if (category === 'REALIZATION' || category === 'CANCELED') {
+                            result.APPROVED_CONTAINERS.push(contNo);
+                            result.breakdown[gudang].APPROVED_CONTAINERS.push(contNo);
+                        }
+                    };
+
+                    if (persetujuan === 'TIDAK' && alasan !== '2') {
+                        updateStats('REJECT');
+                    } else if (persetujuan === 'YA' && (alasan === '1' || alasan === '3')) {
+                        if (release === 'PLP' || isReleaseBlank) {
+                            updateStats('REALIZATION');
+                        } else {
+                            updateStats('CANCELED');
+                        }
+                    }
+                });
+
+                return result;
+            }, [cleanedTpsData, tpsData, econData]);
+
+            const dwellAnalysis = useMemo(() => {
+                if (!classAnalysis || !dwellData.length) return { avgDwellDays: 0, breakdown: {} };
+
+                const calcAvg = (containers) => {
+                    let totalDays = 0, count = 0;
+                    containers.forEach(contNo => {
+                        const match = dwellData.find(d => d['CONT NO']?.toString().trim() === contNo);
+                        if (match && match.DWELLDAYS) {
+                            const days = parseFloat(match.DWELLDAYS);
+                            if (!isNaN(days)) { totalDays += days; count++; }
+                        }
+                    });
+                    return count > 0 ? (totalDays / count).toFixed(2) : 0;
+                };
+
+                const breakdown = {};
+                Object.keys(classAnalysis.breakdown).forEach(gudang => {
+                    breakdown[gudang] = calcAvg(classAnalysis.breakdown[gudang].APPROVED_CONTAINERS);
+                });
+
+                return {
+                    avgDwellDays: calcAvg(classAnalysis.APPROVED_CONTAINERS),
+                    breakdown
+                };
+            }, [classAnalysis, dwellData]);
+
+            return (
+                <div className="relative min-h-screen flex flex-col font-sans">
+                    
+                    {/* Full Screen Loading Overlay */}
+                    {loading && (
+                        <div className="fixed inset-0 z-[100] bg-ethereal/90 backdrop-blur-md flex flex-col items-center justify-center">
+                            <div className="w-16 h-16 border-4 border-dark/10 border-t-dark rounded-full animate-spin mb-6"></div>
+                            <h2 className="font-serif text-3xl mb-2 text-dark">Processing Data</h2>
+                            <p className="font-sans text-sm tracking-widest uppercase text-dark/60">Please wait ya Srikandi Cantik</p>
+                        </div>
+                    )}
+
+                    {/* Top Navigation - Fixed Centering */}
+                    <nav className="w-full flex items-center px-8 md:px-16 py-6 z-20">
+                        {/* Left Side: Logo */}
+                        <div className="flex-1 flex items-center gap-2">
+                            <span className="material-symbols-outlined text-2xl font-light">data_usage</span>
+                            <span className="font-serif text-xl font-semibold tracking-wide">OBX Dashboard</span>
+                        </div>
+
+                        {/* Center: File Upload Buttons */}
+                        <div className="flex-none hidden md:flex items-center gap-4 justify-center">
+                            <input type="file" ref={tpsRef} className="hidden" accept=".xlsx, .xls, .csv" onChange={(e) => handleFileUpload(e, 'TPS')} />
+                            <input type="file" ref={econRef} className="hidden" accept=".xlsx, .xls, .csv" onChange={(e) => handleFileUpload(e, 'ECON')} />
+                            <input type="file" ref={dwellRef} className="hidden" accept=".xlsx, .xls, .csv" onChange={(e) => handleFileUpload(e, 'DWELL')} />
+
+                            <button onClick={() => tpsRef.current?.click()} className={`pill-btn ${tpsData.length > 0 ? 'border-green-600 text-green-700 bg-green-50/50' : ''}`}>
+                                {tpsData.length > 0 ? '✓ TPS Loaded' : 'TPS Online'}
+                            </button>
+                            <button onClick={() => econRef.current?.click()} className={`pill-btn ${econData.length > 0 ? 'border-green-600 text-green-700 bg-green-50/50' : ''}`}>
+                                {econData.length > 0 ? '✓ ECON Loaded' : 'Econ Data'}
+                            </button>
+                            <button onClick={() => dwellRef.current?.click()} className={`pill-btn ${dwellData.length > 0 ? 'border-green-600 text-green-700 bg-green-50/50' : ''}`}>
+                                {dwellData.length > 0 ? '✓ Dwell Loaded' : 'Dwell Days'}
+                            </button>
+                        </div>
+
+                        {/* Right Side: Drawer Toggle */}
+                        <div className="flex-1 flex items-center justify-end gap-6">
+                            <button onClick={() => setIsDrawerOpen(true)} className="hover:opacity-60 transition-opacity flex items-center gap-2">
+                                <span className="text-sm font-medium uppercase tracking-widest">Phase 1</span>
+                                <span className="material-symbols-outlined">menu</span>
+                            </button>
+                        </div>
+                    </nav>
+
+                    <main className="flex-1 flex flex-col justify-center px-6 md:px-16 py-12 z-10">
+                        
+                        {/* Display Summary Tables if Data is processed */}
+                        {classAnalysis && dwellData.length > 0 ? (
+                            <div className="w-full max-w-[1400px] mx-auto animate-[fadeIn_0.5s_ease-out]">
+                                <div className="text-center mb-10">
+                                    <h2 className="font-serif text-5xl md:text-6xl mb-4 tracking-tight">Analytics Summary</h2>
+                                </div>
+
+                                {/* Global Overview Table */}
+                                <div className="glass-panel-light p-8 mb-8">
+                                    <div className="flex justify-between items-end mb-6">
+                                        <h3 className="font-serif text-2xl">Global Overview</h3>
+                                    </div>
+
+                                    <div className="overflow-x-auto rounded-xl border border-dark/10">
+                                        <table className="min-w-full text-center border-collapse">
+                                            <thead>
+                                                <tr>
+                                                    <th className="table-header-custom">Import Vol</th>
+                                                    <th className="table-header-custom">Submited</th>
+                                                    <th className="table-header-custom text-red-700">Rejected</th>
+                                                    <th className="table-header-custom text-blue-700">Approved</th>
+                                                    <th className="table-header-custom">% Appr.</th>
+                                                    <th className="table-header-custom text-orange-600">Canceled</th>
+                                                    <th className="table-header-custom text-green-700">Realization</th>
+                                                    <th className="table-header-custom">% Vs Import</th>
+                                                    <th className="table-header-custom bg-white/50">Avg Dwell Days</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody className="bg-white/40">
+                                                {(() => {
+                                                    const sub = classAnalysis.REALIZATION.box + classAnalysis.CANCELED.box + classAnalysis.REJECT.box;
+                                                    const app = classAnalysis.REALIZATION.box + classAnalysis.CANCELED.box;
+                                                    const pctAppr = sub > 0 ? ((app/sub)*100).toFixed(1) : '0';
+                                                    const pctImp = importVol > 0 ? ((classAnalysis.REALIZATION.box/importVol)*100).toFixed(1) : '0';
+                                                    
+                                                    return (
+                                                        <>
+                                                            <tr className="border-b border-dark/5">
+                                                                <td className="table-cell-custom bg-white/50">
+                                                                    <input type="number" value={importVol} onChange={(e) => setImportVol(Number(e.target.value))} className="w-24 bg-transparent border-b border-dark/30 text-center font-serif text-lg focus:outline-none focus:border-dark" placeholder="0"/>
+                                                                </td>
+                                                                <td className="table-cell-custom font-medium">{sub}</td>
+                                                                <td className="table-cell-custom text-red-700">{classAnalysis.REJECT.box}</td>
+                                                                <td className="table-cell-custom text-blue-700 font-medium">{app}</td>
+                                                                <td className="table-cell-custom">{pctAppr}%</td>
+                                                                <td className="table-cell-custom text-orange-600">{classAnalysis.CANCELED.box}</td>
+                                                                <td className="table-cell-custom text-green-700 font-bold">{classAnalysis.REALIZATION.box}</td>
+                                                                <td className="table-cell-custom font-bold">{pctImp}%</td>
+                                                                <td className="table-cell-custom font-serif text-lg font-semibold bg-white/50">{dwellAnalysis.avgDwellDays}</td>
+                                                            </tr>
+                                                            <tr className="text-xs text-dark/50 italic bg-black/5">
+                                                                <td className="table-cell-custom text-right border-none">In TEUs →</td>
+                                                                <td className="table-cell-custom border-none">{classAnalysis.REALIZATION.teus + classAnalysis.CANCELED.teus + classAnalysis.REJECT.teus}</td>
+                                                                <td className="table-cell-custom border-none">{classAnalysis.REJECT.teus}</td>
+                                                                <td className="table-cell-custom border-none">{classAnalysis.REALIZATION.teus + classAnalysis.CANCELED.teus}</td>
+                                                                <td className="table-cell-custom border-none">-</td>
+                                                                <td className="table-cell-custom border-none">{classAnalysis.CANCELED.teus}</td>
+                                                                <td className="table-cell-custom border-none">{classAnalysis.REALIZATION.teus}</td>
+                                                                <td className="table-cell-custom border-none">-</td>
+                                                                <td className="table-cell-custom border-none bg-black/5">-</td>
+                                                            </tr>
+                                                        </>
+                                                    )
+                                                })()}
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                </div>
+
+                                {/* Breakdown by TPS Table */}
+                                <div className="glass-panel-light p-8">
+                                    <h3 className="font-serif text-2xl mb-6">Breakdown by TPS</h3>
+                                    <div className="overflow-x-auto rounded-xl border border-dark/10">
+                                        <table className="min-w-full text-center border-collapse">
+                                            <thead>
+                                                <tr>
+                                                    <th className="table-header-custom text-left">Gudang Tujuan</th>
+                                                    <th className="table-header-custom">Submited</th>
+                                                    <th className="table-header-custom text-red-700">Rejected</th>
+                                                    <th className="table-header-custom text-blue-700">Approved</th>
+                                                    <th className="table-header-custom">% Appr.</th>
+                                                    <th className="table-header-custom text-orange-600">Canceled</th>
+                                                    <th className="table-header-custom text-green-700">Realization</th>
+                                                    <th className="table-header-custom">Dwell Days</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody className="bg-white/40 text-sm">
+                                                {Object.keys(classAnalysis.breakdown).sort().map(gudang => {
+                                                    const d = classAnalysis.breakdown[gudang];
+                                                    const subBox = d.REALIZATION.box + d.CANCELED.box + d.REJECT.box;
+                                                    const appBox = d.REALIZATION.box + d.CANCELED.box;
+                                                    const pct = subBox > 0 ? ((appBox/subBox)*100).toFixed(1) : 0;
+
+                                                    return (
+                                                        <tr key={gudang} className="border-b border-dark/5 hover:bg-white/60 transition-colors">
+                                                            <td className="table-cell-custom text-left font-semibold">{gudang}</td>
+                                                            <td className="table-cell-custom">
+                                                                <div>{subBox}</div><div className="text-[10px] text-dark/50">{d.REALIZATION.teus + d.CANCELED.teus + d.REJECT.teus} TEUs</div>
+                                                            </td>
+                                                            <td className="table-cell-custom text-red-700">
+                                                                <div>{d.REJECT.box}</div><div className="text-[10px] text-red-700/50">{d.REJECT.teus} TEUs</div>
+                                                            </td>
+                                                            <td className="table-cell-custom text-blue-700 font-medium">
+                                                                <div>{appBox}</div><div className="text-[10px] text-blue-700/50">{d.REALIZATION.teus + d.CANCELED.teus} TEUs</div>
+                                                            </td>
+                                                            <td className="table-cell-custom text-dark/70">{pct}%</td>
+                                                            <td className="table-cell-custom text-orange-600">
+                                                                <div>{d.CANCELED.box}</div><div className="text-[10px] text-orange-600/50">{d.CANCELED.teus} TEUs</div>
+                                                            </td>
+                                                            <td className="table-cell-custom text-green-700 font-bold">
+                                                                <div>{d.REALIZATION.box}</div><div className="text-[10px] text-green-700/50">{d.REALIZATION.teus} TEUs</div>
+                                                            </td>
+                                                            <td className="table-cell-custom font-serif text-lg font-semibold bg-white/50">
+                                                                {dwellAnalysis.breakdown[gudang] || 0}
+                                                            </td>
+                                                        </tr>
+                                                    )
+                                                })}
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                </div>
+                            </div>
+                        ) : (
+                            <div className="relative text-center w-full max-w-4xl mx-auto py-20 flex flex-col items-center justify-center animate-[fadeIn_1s_ease-out]">
+                                {/* Orbital Ring */}
+                                <div className="absolute w-[120%] aspect-[3/1] border-[1px] border-dark/20 rounded-[100%] rotate-[-15deg] top-1/2 -translate-y-1/2 pointer-events-none"></div>
+
+                                <h1 className="font-serif text-[80px] md:text-[110px] leading-none font-bold tracking-tight mb-4 relative z-10">
+                                    OBX DASHBOARD
+                                </h1>
+                                <p className="font-sans text-sm md:text-base uppercase tracking-[0.3em] font-semibold mb-12">
+                                    Process • Analyze • Synthesize
+                                </p>
+                                
+                                <div className="absolute bottom-0 left-0 text-left max-w-[250px] hidden md:block">
+                                    <p className="font-serif text-sm italic text-dark/70">
+                                        Upload your TPS Online, Econ Data, and Dwell time logs through the top navigation to initiate the synthesis protocol.
+                                    </p>
+                                </div>
+                            </div>
+                        )}
+                    </main>
+
+                    <div className={`fixed inset-0 z-50 pointer-events-none ${isDrawerOpen ? 'pointer-events-auto' : ''}`}>
+                        {/* Backdrop */}
+                        <div 
+                            className={`absolute inset-0 bg-dark/20 backdrop-blur-sm transition-opacity duration-300 ${isDrawerOpen ? 'opacity-100' : 'opacity-0'}`}
+                            onClick={() => setIsDrawerOpen(false)}
+                        ></div>
+                        
+                        {/* Drawer Panel */}
+                        <div className={`absolute right-0 top-0 h-full w-full md:w-[450px] bg-[#fcfbf9]/90 backdrop-blur-2xl shadow-2xl border-l border-white overflow-y-auto transform transition-transform duration-400 ease-[cubic-bezier(0.4,0,0.2,1)] ${isDrawerOpen ? 'translate-x-0' : 'translate-x-full'}`}>
+                            
+                            <div className="p-8">
+                                <div className="flex justify-between items-center mb-10">
+                                    <div>
+                                        <p className="font-sans text-xs uppercase tracking-widest text-dark/50">Phase 01 / 02</p>
+                                        <h2 className="font-serif text-3xl mt-1">Data Cleaning</h2>
+                                    </div>
+                                    <button onClick={() => setIsDrawerOpen(false)} className="w-10 h-10 rounded-full border border-dark/20 flex items-center justify-center hover:bg-dark hover:text-white transition-colors">
+                                        <span className="material-symbols-outlined">close</span>
+                                    </button>
+                                </div>
+
+                                {/* Duplicate Module */}
+                                <div className="mb-8">
+                                    <h3 className="font-sans text-sm font-semibold uppercase tracking-wider mb-3">1. Duplicate Detection</h3>
+                                    <div className="p-5 rounded-2xl border border-dark/10 bg-white/50">
+                                        {duplicateAnalysis.duplicates.length > 0 ? (
+                                            <div>
+                                                <div className="flex items-center gap-3 text-orange-600 mb-2">
+                                                    <span className="material-symbols-outlined">warning</span>
+                                                    <span className="font-medium">{duplicateAnalysis.duplicates.length} duplicates found</span>
+                                                </div>
+                                                <p className="text-sm text-dark/60 mb-4 font-serif italic">Combination of NO_PERSETUJUAN & CONT_NO.</p>
+                                                <button onClick={handleCleanDuplicates} className="w-full py-2 bg-dark text-white rounded-full text-sm font-medium hover:bg-black transition-colors">
+                                                    Purge Duplicates
+                                                </button>
+                                            </div>
+                                        ) : (
+                                            <div className="flex items-center gap-3 text-green-700">
+                                                <span className="material-symbols-outlined">check_circle</span>
+                                                <span className="font-medium">TPS Data is clean.</span>
+                                            </div>
+                                        )}
+                                    </div>
+                                </div>
+
+                                {/* Comparison Module */}
+                                {tpsData.length > 0 && econData.length > 0 && comparisonAnalysis && (
+                                    <div className="mb-8 animate-[fadeIn_0.3s_ease-out]">
+                                        <h3 className="font-sans text-sm font-semibold uppercase tracking-wider mb-3">2. Container Match Status</h3>
+                                        <div className="p-5 rounded-2xl border border-dark/10 bg-white/50">
+                                            {comparisonAnalysis.isMatch ? (
+                                                <div className="text-center py-2">
+                                                    <span className="material-symbols-outlined text-4xl text-green-600 mb-2">task_alt</span>
+                                                    <p className="font-serif text-xl font-bold text-green-800 mb-4">All Match</p>
+                                                    {!cleanedTpsData && (
+                                                        <button onClick={handleMergeData} className="w-full py-2 bg-dark text-white rounded-full text-sm font-medium hover:bg-black transition-colors">
+                                                            Inject Sizes & Proceed
+                                                        </button>
+                                                    )}
+                                                </div>
+                                            ) : (
+                                                <div>
+                                                    <div className="flex items-center gap-3 text-orange-600 mb-4">
+                                                        <span className="material-symbols-outlined">sync_problem</span>
+                                                        <span className="font-medium">Discrepancy: {comparisonAnalysis.diff} vars</span>
+                                                    </div>
+                                                    
+                                                    <div className="grid grid-cols-2 gap-3 mb-5 text-xs">
+                                                        <div className="p-3 bg-white rounded-xl border border-dark/5">
+                                                            <p className="font-semibold text-dark/80 mb-2 border-b pb-1">Only in TPS</p>
+                                                            <div className="max-h-24 overflow-y-auto text-dark/60 font-mono">
+                                                                {comparisonAnalysis.onlyInTps.map((c,i) => <div key={i}>{c}</div>)}
+                                                                {comparisonAnalysis.onlyInTps.length === 0 && '-'}
+                                                            </div>
+                                                        </div>
+                                                        <div className="p-3 bg-white rounded-xl border border-dark/5">
+                                                            <p className="font-semibold text-dark/80 mb-2 border-b pb-1">Only in ECON</p>
+                                                            <div className="max-h-24 overflow-y-auto text-dark/60 font-mono">
+                                                                {comparisonAnalysis.onlyInEcon.map((c,i) => <div key={i}>{c}</div>)}
+                                                                {comparisonAnalysis.onlyInEcon.length === 0 && '-'}
+                                                            </div>
+                                                        </div>
+                                                    </div>
+
+                                                    {!cleanedTpsData && (
+                                                        <button onClick={handleMergeData} className="w-full py-2 bg-dark text-white rounded-full text-sm font-medium hover:bg-black transition-colors">
+                                                            Force Inject & Proceed
+                                                        </button>
+                                                    )}
+                                                </div>
+                                            )}
+
+                                            {cleanedTpsData && (
+                                                <button onClick={downloadCleanedData} className="w-full mt-4 py-2 border border-dark text-dark rounded-full text-sm font-medium hover:bg-dark hover:text-white transition-colors flex items-center justify-center gap-2">
+                                                    <span className="material-symbols-outlined text-[18px]">download</span>
+                                                    Download Cleaned Data
+                                                </button>
+                                            )}
+                                        </div>
+                                    </div>
+                                )}
+                            </div>
+                        </div>
+                    </div>
+
+                </div>
+            );
+        }
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
